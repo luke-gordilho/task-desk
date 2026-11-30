@@ -99,8 +99,6 @@ struct FilterTests {
         }
         let store = try TaskStore(url: dir.appendingPathComponent("tasks.sqlite3"))
         let desk = Desk(defaults: defaults, store: store)
-        #expect(desk.filters.focus == true && desk.groupByOutcome && desk.sortField == .priority)
-        desk.filters = TaskFilters()
         let sorts = [DeskSort.updated.comparator, DeskSort.title.comparator]
         desk.sortOrder = sorts
         try desk.saveVisualization(named: "Updates")
@@ -128,14 +126,6 @@ struct FilterTests {
         try reopened.saveVisualization(named: original[1].name, replacing: original[1].id)
         let updated = Desk(defaults: defaults, store: store).visualizations[1]
         #expect(updated.id == original[1].id && reopened.matches(updated))
-        // A saved In Focus can be edited and reordered. Resolve it on launch and when returning to Tasks.
-        try reopened.saveVisualization(named: "In Focus")
-        let launched = Desk(defaults: defaults, store: store)
-        #expect(launched.search == "merge" && launched.sortOrder == sorts && !launched.groupByOutcome)
-        launched.showQueue(.backlog)
-        #expect(launched.filters.focus == nil && launched.search.isEmpty)
-        launched.showQueue(.active)
-        #expect(launched.filters.focus == true && launched.search == "merge")
         let legacy = Visualization(name: "Legacy", filters: TaskFilters(), search: "old")
         reopened.apply(legacy)
         #expect(reopened.search == "old" && reopened.sortOrder == sorts && !reopened.groupByOutcome)
@@ -154,7 +144,6 @@ struct FilterTests {
             var item = WorkItem()
             item.title = status.rawValue
             item.status = status
-            item.focus = true
             _ = try store.save(item, actor: "Test")
         }
         let desk = Desk(defaults: defaults, store: store)

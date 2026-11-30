@@ -55,8 +55,8 @@ struct WorkspaceView: View {
                     controls.padding(.horizontal, 22).padding(.vertical, 14)
                     Divider()
                     GeometryReader { geometry in
-                        // Reserve space for the metadata, chat buttons and native table insets.
-                        taskTable(titleWidth: max(180, geometry.size.width - 730))
+                        // Leave room for the other columns, native table insets and row actions.
+                        taskTable(titleWidth: max(180, geometry.size.width - 790))
                     }
                     Divider()
                     Text("\(desk.visible.count) " + (desk.visible.count == 1 ? "task" : "tasks"))
@@ -108,7 +108,13 @@ struct WorkspaceView: View {
                 .padding(.horizontal, 11).padding(.bottom, 22)
             ForEach(Queue.allCases) { queue in
                 Button {
-                    desk.showQueue(queue)
+                    desk.detailID = nil
+                    if queue == .outcomes { desk.showOutcome(.overview) }
+                    if desk.queue != queue {
+                        desk.queue = queue
+                        desk.filters.statusSelection = nil
+                        desk.selection = nil
+                    }
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: queue.icon).frame(width: 16)
@@ -179,9 +185,9 @@ struct WorkspaceView: View {
             TableColumn("Focus", value: \.focusRank) { item in
                 Toggle("Focus", isOn: Binding(get: { item.focus }, set: { desk.updateCell(item, \.focus, to: $0) }))
                     .toggleStyle(.checkbox).labelsHidden().accessibilityLabel("Focus on " + item.title)
-            }.width(40)
+            }.width(48)
             TableColumn("Project / Customer", value: \.groupName) { TaskCell(item: $0, field: .group) }
-                .width(min: 100, ideal: 100)
+                .width(min: 100, ideal: 110)
             TableColumn("Status", value: \.statusRank) { item in
                 Menu {
                     ForEach(Status.allCases, id: \.self) { status in
@@ -193,7 +199,7 @@ struct WorkspaceView: View {
                         Text(item.status.rawValue).lineLimit(1)
                     }
                 }.menuStyle(.borderlessButton).help("Change status")
-            }.width(min: 88, ideal: 88)
+            }.width(min: 88, ideal: 94)
             TableColumn("Priority", value: \.priorityRank) { item in
                 Menu {
                     ForEach(Priority.allCases, id: \.self) { priority in
@@ -201,14 +207,14 @@ struct WorkspaceView: View {
                     }
                 } label: { Text(item.priority.rawValue) }
                     .menuStyle(.borderlessButton).help("Change priority")
-            }.width(min: 67, ideal: 67)
+            }.width(min: 67, ideal: 75)
             TableColumn("Next step owner", value: \.nextStepOwner) { TaskCell(item: $0, field: .actions) }
-                .width(min: 108, ideal: 108)
+                .width(min: 108, ideal: 110)
             TableColumn("Due date", value: \.dueSort) { TaskCell(item: $0, field: .date) }
-                .width(min: 85, ideal: 85)
+                .width(min: 85, ideal: 95)
             TableColumn("Open in") { item in
                 TaskChatButtons(task: item)
-            }.width(64)
+            }.width(74)
         } rows: {
             if desk.groupByOutcome && desk.queue != .outcomes {
                 ForEach(OutcomeTaskSection.group(tasks, by: desk.outcomes)) { section in
