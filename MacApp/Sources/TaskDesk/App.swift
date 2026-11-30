@@ -1,16 +1,14 @@
 import SwiftUI
 import AppKit
-import UserNotifications
 import TaskCore
 
 enum Queue: String, CaseIterable, Identifiable {
-    case active = "Tasks", inbox = "Inbox", results = "Brain Updates", outcomes = "Outcomes", backlog = "Backlog", done = "Completed"
+    case active = "Tasks", inbox = "Inbox", outcomes = "Outcomes", backlog = "Backlog", done = "Completed"
     var id: Self { self }
     var icon: String {
         switch self {
         case .active: return "checklist"
         case .inbox: return "tray.full"
-        case .results: return "bell.badge"
         case .outcomes: return "target"
         case .backlog: return "tray.2"
         case .done: return "checkmark.circle"
@@ -28,7 +26,7 @@ enum Queue: String, CaseIterable, Identifiable {
         case .active, .outcomes: return Status.allCases
         case .backlog: return [.backlog]
         case .done: return [.done]
-        case .inbox, .results: return []
+        case .inbox: return []
         }
     }
 
@@ -387,43 +385,6 @@ enum OutcomeScope: Equatable {
         } catch { try store.cancelSetup(task.id, provider: provider, token: token); throw error }
     }
 
-    func ignore(_ result: BrainResult, ignored: Bool) {
-        do {
-            try reviewStore().ignoreResult(result.id, ignored: ignored)
-            if ignored {
-                let center = UNUserNotificationCenter.current()
-                let ids = ["brain-result-\(result.id)"]
-                center.removePendingNotificationRequests(withIdentifiers: ids)
-                center.removeDeliveredNotifications(withIdentifiers: ids)
-            }
-            refresh()
-        } catch { self.error = error.localizedDescription }
-    }
-
-    func reply(to result: BrainResult, body: String) -> Bool {
-        do {
-            _ = try reviewStore().saveReply(to: result.id, body: body)
-            refresh()
-            copyForDot(result, body: body)
-            return true
-        } catch { self.error = error.localizedDescription; return false }
-    }
-
-    func copyForDot(_ result: BrainResult, body: String) {
-        do {
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            guard pasteboard.setString(DotConversation.replyText(to: result, body: body), forType: .string) else {
-                throw DeskError("Could not copy the reply. Your draft is saved in Brain Updates.")
-            }
-            let link = UserDefaults.standard.string(forKey: CodexProjectSettings.dotLinkKey) ?? ""
-            if !link.isEmpty {
-                let url = try DotConversation.webURL(link)
-                guard NSWorkspace.shared.open(url) else { throw DeskError("Reply copied. Open your private Dot chat to paste and send it.") }
-            }
-        } catch { self.error = error.localizedDescription }
-    }
-
     func openResult(_ result: BrainResult) {
         do {
             try launch(result.chat.url)
@@ -451,8 +412,6 @@ enum OutcomeScope: Equatable {
                     guard url.scheme == "taskdesk" else { return }
                     if url.host == "result", let id = Int(url.lastPathComponent) {
                         desk.refresh()
-                        desk.detailID = nil
-                        desk.queue = .results
                         if let result = desk.results.first(where: { $0.id == id && !$0.ignored }) { desk.openResult(result) }
                         return
                     }

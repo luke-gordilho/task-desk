@@ -20,8 +20,6 @@ struct BrainReplyTests {
         let key = try store.saveReply(to: message.id, body: "Explore option B")
         let saved = try #require(TaskStore(url: db).brainResults().first?.replies.first)
         #expect(saved.id == key && saved.state == .dotDraft)
-        let text = DotConversation.replyText(to: message, body: saved.body)
-        #expect(text.contains("Fixture") && text.contains("Two options") && text.hasSuffix("Explore option B"))
         for chat in [primary, sender] {
             #expect(throws: DeskError.self) {
                 try store.acknowledgeReply(key.uuidString, taskID: task.id, threadID: chat.threadID)
@@ -41,14 +39,5 @@ struct BrainReplyTests {
         try store.ignoreResult(message.id, ignored: false)
         #expect(try store.brainResults().allSatisfy { !$0.ignored })
         #expect(try store.get(task.id) == task && store.inbox().isEmpty)
-    }
-
-    @Test func privateChatSettingRejectsTaskAndShareLinks() throws {
-        let conversation = "https://chatgpt.com/c/" + UUID().uuidString
-        #expect(try DotConversation.webURL(conversation).absoluteString == conversation)
-        for link in ["", "codex://threads/" + UUID().uuidString, "https://chatgpt.com/share/123",
-                     "https://chatgpt.com.example.net/c/123", "https://chatgpt.com/"] {
-            #expect(throws: DeskError.self) { try DotConversation.webURL(link) }
-        }
     }
 }

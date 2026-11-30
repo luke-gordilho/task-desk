@@ -19,8 +19,6 @@ struct WorkspaceView: View {
             VStack(alignment: .leading, spacing: 0) {
                 if desk.queue == .inbox {
                     InboxView()
-                } else if desk.queue == .results {
-                    BrainUpdatesView()
                 } else if desk.queue == .outcomes && desk.outcomeScope == .overview {
                     OutcomesView()
                 } else if let detail {
@@ -90,7 +88,6 @@ struct WorkspaceView: View {
         switch queue {
         case .outcomes: return desk.outcomes.count
         case .inbox: return desk.proposals.filter { $0.state == .pending || $0.state == .approved }.count
-        case .results: return desk.results.filter(\.unread).count
         default:
             let statuses = queue == desk.queue ? desk.filters.statusSelection : nil
             return desk.tasks.filter { queue.includes($0.status, selection: statuses) }.count

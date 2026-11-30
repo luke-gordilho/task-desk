@@ -4,8 +4,6 @@ import TaskCore
 private typealias ChatState<T> = SwiftUI.State<T>
 
 struct CodexProjectSettings: View {
-    static let dotLinkKey = "privateDotConversationURL"
-    @AppStorage(Self.dotLinkKey) private var dotLink = ""
     static let folderKey = "codexDefaultProjectFolder"
     static let idKey = "codexDefaultProjectID"
     @AppStorage(Self.folderKey) private var folder = ""
@@ -34,13 +32,6 @@ struct CodexProjectSettings: View {
                         .font(.caption).foregroundStyle(.secondary)
                     Button("Use task workspace instead") { folder = ""; projectID = "" }
                 }
-            }
-            Section("Private Dot conversation") {
-                TextField("ChatGPT link", text: $dotLink, prompt: Text("Optional"))
-                Text(dotLink.isEmpty || (try? DotConversation.webURL(dotLink)) != nil
-                     ? "Copy for Dot opens this conversation so you can paste and send."
-                     : "Enter the private conversation link from Dot in ChatGPT.")
-                    .font(.caption).foregroundStyle(.secondary)
             }
         }.formStyle(.grouped).frame(width: 510).fixedSize(horizontal: false, vertical: true)
     }
