@@ -105,13 +105,7 @@ struct WorkspaceView: View {
                 .padding(.horizontal, 11).padding(.bottom, 22)
             ForEach(Queue.allCases) { queue in
                 Button {
-                    desk.detailID = nil
-                    if queue == .outcomes { desk.showOutcome(.overview) }
-                    if desk.queue != queue {
-                        desk.queue = queue
-                        desk.filters.statusSelection = nil
-                        desk.selection = nil
-                    }
+                    desk.showQueue(queue)
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: queue.icon).frame(width: 16)
@@ -178,7 +172,7 @@ struct WorkspaceView: View {
                         Image(systemName: "arrow.up.right.square").foregroundStyle(Ink.muted)
                     }.buttonStyle(.plain).accessibilityLabel("Open " + item.title).help("Open task details")
                 }
-            }.width(min: 135, ideal: 157)
+            }.width(min: 180, ideal: 640)
             TableColumn("Focus", value: \.focusRank) { item in
                 Toggle("Focus", isOn: Binding(get: { item.focus }, set: { desk.updateCell(item, \.focus, to: $0) }))
                     .toggleStyle(.checkbox).labelsHidden().accessibilityLabel("Focus on " + item.title)

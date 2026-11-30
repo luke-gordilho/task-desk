@@ -188,7 +188,37 @@ enum OutcomeScope: Equatable {
             do { visualizations = try JSONDecoder().decode([Visualization].self, from: data) }
             catch { self.error = "Could not read visualizations: " + error.localizedDescription }
         }
+        apply(standardTasksView)
         refresh()
+    }
+
+    private var standardTasksView: Visualization {
+        if let saved = visualizations.first(where: { $0.name.caseInsensitiveCompare("In Focus") == .orderedSame }) {
+            return saved
+        }
+        var focused = TaskFilters()
+        focused.focus = true
+        return Visualization(name: "In Focus", filters: focused, search: "",
+                             sort: [DeskSort.priority.comparator].compactMap(VisualizationSort.init), groupByOutcome: true)
+    }
+
+    func showQueue(_ next: Queue) {
+        detailID = nil
+        if next == .outcomes {
+            showOutcome(.overview)
+            return
+        }
+        guard next != queue else { return }
+        if next == .active {
+            apply(standardTasksView)
+        } else if queue == .active && matches(standardTasksView) {
+            filters = TaskFilters()
+            search = ""
+        } else {
+            filters.statusSelection = nil
+        }
+        selection = nil
+        queue = next
     }
 
     private var currentSort: [VisualizationSort] { sortOrder.compactMap(VisualizationSort.init) }
@@ -412,14 +442,12 @@ enum OutcomeScope: Equatable {
                     guard url.scheme == "taskdesk" else { return }
                     if url.host == "result", let id = Int(url.lastPathComponent) {
                         desk.refresh()
-                        desk.detailID = nil
-                        desk.queue = .results
+                        desk.showQueue(.results)
                         if let result = desk.results.first(where: { $0.id == id }) { desk.openResult(result) }
                         return
                     }
                     guard url.host == "inbox" else { return }
-                    desk.detailID = nil
-                    desk.queue = .inbox
+                    desk.showQueue(.inbox)
                     desk.refresh()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in desk.refresh() }
