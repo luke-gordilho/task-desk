@@ -141,8 +141,8 @@ private struct BrainReader: View {
                 }
                 Spacer()
                 Button { desk.openResult(message) } label: {
-                    HStack(spacing: 6) { ChatLogo(provider: .codex); Text("Open chat") }
-                }.controlSize(.regular).help("Open this conversation in Codex")
+                    HStack(spacing: 6) { ChatLogo(provider: .codex); Text("Open task chat") }
+                }.controlSize(.regular).help("Open the task chat that published this update")
             }.frame(maxWidth: 670).padding(.horizontal, 22).padding(.vertical, 15).frame(maxWidth: .infinity)
                 .fixedSize(horizontal: false, vertical: true).layoutPriority(1)
             Divider()
@@ -189,11 +189,8 @@ private struct BrainReader: View {
                                 Text(reply.body).font(.system(size: 14)).textSelection(.enabled)
                                     .padding(11).background(Ink.secondary, in: RoundedRectangle(cornerRadius: 10))
                                 HStack {
-                                    Text(desk.sendingReplies.contains(reply.id) ? "Sending…" : reply.state.label)
-                                        .font(.caption).foregroundStyle(Ink.muted)
-                                    if reply.state == .ready && !desk.sendingReplies.contains(reply.id) && !message.ignored {
-                                        Button("Retry") { desk.sendReply(reply.id, resultID: message.id) }.controlSize(.small)
-                                    }
+                                    Text(reply.state.label).font(.caption).foregroundStyle(Ink.muted)
+                                    Button("Copy for Dot") { desk.copyForDot(message, body: reply.body) }.controlSize(.small)
                                 }
                             }.padding(.leading, 30).frame(maxWidth: .infinity, alignment: .trailing).id(reply.id)
                         }
@@ -217,14 +214,15 @@ private struct BrainReader: View {
                         .textFieldStyle(.plain).font(.system(size: 14)).lineLimit(2...5)
                         .focused($writing).accessibilityLabel("Reply to Dot")
                     HStack {
+                        Text("Paste and send in your private Dot chat.").font(.caption).foregroundStyle(Ink.muted)
                         Spacer()
                         Button {
                             if desk.reply(to: message, body: draft) { draft = "" }
                         } label: {
-                            Label("Send reply", systemImage: "arrow.up")
+                            Label("Copy for Dot", systemImage: "doc.on.doc")
                         }.buttonStyle(PrimaryButton()).keyboardShortcut(.return, modifiers: .command)
                             .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            .help("Send reply (⌘Return)")
+                            .help("Save and copy this reply (⌘Return)")
                     }
                 }
                 .padding(12).background(Ink.surface, in: RoundedRectangle(cornerRadius: 11))

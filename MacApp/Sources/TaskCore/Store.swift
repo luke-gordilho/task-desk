@@ -567,18 +567,13 @@ extension TaskStore {
         return try transaction {
             let key = UUID()
             try write("""
-                INSERT INTO brain_replies(event_key,result_id,body)
-                SELECT ?,id,? FROM brain_results WHERE id=? AND ignored=0 AND address IS NOT NULL
+                INSERT INTO brain_replies(event_key,result_id,body,state)
+                SELECT ?,id,?,'dotDraft' FROM brain_results WHERE id=? AND ignored=0 AND address IS NOT NULL
                 """, [key.uuidString,text,String(resultID)])
             guard sqlite3_changes(db) == 1 else { throw DeskError("This message is unavailable or ignored.") }
             try markResultRead(resultID)
             return key
         }
-    }
-
-    func changeReply(_ id: UUID, from: BrainReplyState, to: BrainReplyState) throws -> Bool {
-        try write("UPDATE brain_replies SET state=? WHERE event_key=? AND state=?", [to.rawValue,id.uuidString,from.rawValue])
-        return sqlite3_changes(db) == 1
     }
 
     public func acknowledgeReply(_ key: String, taskID: Int, threadID: String, answered: Bool = false) throws {
@@ -589,7 +584,7 @@ extension TaskStore {
             if answered { return } // Standalone Dot message.
             throw DeskError("Unknown reply.")
         }
-        guard taskID == reply.0, reply.1.threadID == threadID.lowercased(), reply.2 != "ready" else {
+        guard taskID == reply.0, reply.1.threadID == threadID.lowercased(), ["unconfirmed","queued","needsResume","received","answered"].contains(reply.2) else {
             throw DeskError("Acknowledge the reply in the chat that received it.")
         }
         try write("UPDATE brain_replies SET state=? WHERE event_key=? AND state!='answered'", [answered ? "answered" : "received",key])

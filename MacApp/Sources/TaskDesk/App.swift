@@ -159,7 +159,6 @@ enum OutcomeScope: Equatable {
     @Published var pendingOutcomeDelete: Outcome?
     @Published var setupTask: ChatSetup?
     @Published var results: [BrainResult] = []
-    @Published private(set) var sendingReplies: Set<UUID> = []
     @Published var proposals: [Proposal] = []
     @Published var tasks: [WorkItem] = []
     @Published var error: String?
@@ -403,25 +402,26 @@ enum OutcomeScope: Equatable {
 
     func reply(to result: BrainResult, body: String) -> Bool {
         do {
-            let id = try reviewStore().saveReply(to: result.id, body: body)
-            sendReply(id, resultID: result.id)
+            _ = try reviewStore().saveReply(to: result.id, body: body)
+            refresh()
+            copyForDot(result, body: body)
             return true
         } catch { self.error = error.localizedDescription; return false }
     }
 
-    func sendReply(_ id: UUID, resultID: Int) {
-        guard sendingReplies.insert(id).inserted else { return }
-        refresh()
-        let tool = helper, database = customDatabase
-        Task {
-            do {
-                try await Task.detached {
-                    try BrainDelivery.send(id, resultID: resultID, helper: tool, database: database)
-                }.value
-            } catch { self.error = error.localizedDescription }
-            sendingReplies.remove(id)
-            refresh()
-        }
+    func copyForDot(_ result: BrainResult, body: String) {
+        do {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            guard pasteboard.setString(DotConversation.replyText(to: result, body: body), forType: .string) else {
+                throw DeskError("Could not copy the reply. Your draft is saved in Brain Updates.")
+            }
+            let link = UserDefaults.standard.string(forKey: CodexProjectSettings.dotLinkKey) ?? ""
+            if !link.isEmpty {
+                let url = try DotConversation.webURL(link)
+                guard NSWorkspace.shared.open(url) else { throw DeskError("Reply copied. Open your private Dot chat to paste and send it.") }
+            }
+        } catch { self.error = error.localizedDescription }
     }
 
     func openResult(_ result: BrainResult) {
