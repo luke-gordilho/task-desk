@@ -133,6 +133,7 @@ struct StoreTests {
         #expect(params.first(where: { $0.name == "path" })?.value == item.workspace)
         #expect(params[0].value!.hasPrefix(item.title + "\n\n"))
         #expect(params[0].value!.contains("set_thread_title"))
+        #expect(params[0].value!.contains("Carry out Luke’s request in this message immediately after setup."))
         #expect(params[0].value!.contains("get 3"))
         #expect(params[0].value!.contains("thread-bind 3"))
         #expect(params[0].value!.contains("agent-propose"))

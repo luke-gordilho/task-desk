@@ -76,6 +76,7 @@ struct ChatTests {
         let prompt = try #require(components.queryItems?.first { $0.name == "q" }?.value)
         #expect(prompt.hasPrefix(task.title) && prompt.contains("claude-bind \(task.id) \(retry)"))
         #expect(prompt.contains("agent-propose") && prompt.contains("TASKDESK_DB="))
+        #expect(prompt.contains("Carry out Luke’s request in this message immediately after setup."))
         #expect(throws: DeskError.self) { try Handoff.newClaudeChat(task: task, token: retry, helper: helper) }
         let chat = try ClaudeChat("local_" + UUID().uuidString)
         #expect(try ClaudeChat(chat.url.absoluteString) == chat)
