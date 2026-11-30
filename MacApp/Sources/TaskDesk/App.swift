@@ -356,20 +356,21 @@ enum OutcomeScope: Equatable {
     private var helper: URL { Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/taskctl") }
     private var customDatabase: URL? { ProcessInfo.processInfo.environment["TASKDESK_DB"].map { URL(fileURLWithPath: $0) } }
 
-    private func launch(_ url: URL, provider: ChatProvider = .codex) throws {
+    func launch(_ url: URL, provider: ChatProvider = .codex) throws {
         guard NSWorkspace.shared.open(url) else { throw DeskError("Could not open \(provider.rawValue) on this Mac. Check that its desktop app is installed.") }
     }
 
     func open(_ task: WorkItem, provider: ChatProvider = .codex) {
         do {
-            if let url = try reviewStore().chatURL(task.id, provider: provider) { try launch(url, provider: provider) }
+            let chats = try reviewStore().linkedChats(task.id, provider: provider)
+            if chats.count == 1, let chat = chats.first { try launch(chat.url, provider: provider) }
             else { setupTask = ChatSetup(task: task, provider: provider) }
         } catch { self.error = error.localizedDescription }
     }
 
-    func startSetup(_ task: WorkItem, provider: ChatProvider) throws {
+    func startSetup(_ task: WorkItem, provider: ChatProvider, label: String) throws {
         let store = try reviewStore()
-        let token = try store.reserveChat(task.id, provider: provider)
+        let token = try store.reserveChat(task.id, provider: provider, label: label)
         do {
             let settings = UserDefaults.standard
             let folder = settings.string(forKey: CodexProjectSettings.folderKey) ?? ""

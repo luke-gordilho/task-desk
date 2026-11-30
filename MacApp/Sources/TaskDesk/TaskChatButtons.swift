@@ -21,6 +21,21 @@ struct TaskChatButtons: View {
     }
 }
 
+struct ManageTaskChatsMenu: View {
+    @EnvironmentObject var desk: Desk
+    let task: WorkItem
+
+    var body: some View {
+        Menu("Manage chats") {
+            ForEach(ChatProvider.allCases, id: \.self) { provider in
+                Button(provider.rawValue + " chats…") {
+                    desk.setupTask = ChatSetup(task: task, provider: provider)
+                }
+            }
+        }
+    }
+}
+
 struct ChatLogo: View {
     let provider: ChatProvider
     private static let claude = NSImage(named: "ClaudeCode")

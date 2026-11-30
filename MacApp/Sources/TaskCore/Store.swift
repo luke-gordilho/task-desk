@@ -31,10 +31,6 @@ public final class TaskStore {
         CREATE TABLE IF NOT EXISTS retired_task_ids(id INTEGER PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS inbox(id INTEGER PRIMARY KEY, source TEXT NOT NULL, evidence TEXT NOT NULL,
             body TEXT NOT NULL, notified INTEGER NOT NULL DEFAULT 0, UNIQUE(source,evidence));
-        CREATE TABLE IF NOT EXISTS task_chats(task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
-            reservation TEXT NOT NULL, address TEXT UNIQUE, thread_id TEXT UNIQUE);
-        CREATE TABLE IF NOT EXISTS claude_chats(task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
-            reservation TEXT NOT NULL, address TEXT UNIQUE, thread_id TEXT UNIQUE);
         CREATE TABLE IF NOT EXISTS brain_dispatches(task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
             event_key TEXT NOT NULL, scope TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY(task_id,event_key));
         CREATE TABLE IF NOT EXISTS brain_results(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -45,6 +41,9 @@ public final class TaskStore {
         // Older installs already have an outcomes table. Check under a write lock
         // because the desktop app and taskctl can both open it on first use.
         try transaction {
+            for provider in ChatProvider.allCases {
+                try prepareChatTable(provider)
+            }
             let columns = try rows("PRAGMA table_info(outcomes)", [], { field($0, 1) })
             if !columns.contains("responsible_people") {
                 try exec("ALTER TABLE outcomes ADD COLUMN responsible_people TEXT NOT NULL DEFAULT '[]'")
@@ -402,32 +401,59 @@ extension TaskStore {
 }
 
 extension TaskStore {
+    private func prepareChatTable(_ provider: ChatProvider) throws {
+        let table = provider.table
+        let columns = try rows("PRAGMA table_info(\(table))", []) { field($0, 1) }
+        guard !columns.contains("id") else { return }
+        if !columns.isEmpty { try exec("ALTER TABLE \(table) RENAME TO \(table)_legacy") }
+        try exec("""
+        CREATE TABLE \(table)(id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+            reservation TEXT NOT NULL, address TEXT UNIQUE, thread_id TEXT UNIQUE, label TEXT NOT NULL DEFAULT '');
+        CREATE INDEX \(table)_by_task ON \(table)(task_id,id);
+        CREATE UNIQUE INDEX \(table)_one_pending ON \(table)(task_id) WHERE address IS NULL;
+        """)
+        if !columns.isEmpty {
+            try exec("""
+            INSERT INTO \(table)(task_id,reservation,address,thread_id)
+                SELECT task_id,reservation,address,thread_id FROM \(table)_legacy;
+            DROP TABLE \(table)_legacy;
+            """)
+        }
+    }
+
     public func chat(_ taskID: Int) throws -> ChatAddress? {
         try chatURL(taskID, provider: .codex).map { try ChatAddress($0.absoluteString) }
     }
 
     public func chatURL(_ taskID: Int, provider: ChatProvider) throws -> URL? {
-        try rows("SELECT address FROM \(provider.table) WHERE task_id=? AND address IS NOT NULL", [String(taskID)]) { row in
+        try linkedChats(taskID, provider: provider).first?.url
+    }
+
+    public func linkedChats(_ taskID: Int, provider: ChatProvider) throws -> [LinkedChat] {
+        try rows("SELECT address,label,thread_id FROM \(provider.table) WHERE task_id=? AND address IS NOT NULL ORDER BY id",
+                 [String(taskID)]) { row in
             let value = field(row, 0)
+            let url: URL
             switch provider {
-            case .codex: return try ChatAddress(value).url
-            case .claude: return try ClaudeChat(value).url
+            case .codex: url = try ChatAddress(value).url
+            case .claude: url = try ClaudeChat(value).url
             }
-        }.first
+            return LinkedChat(id: field(row, 2), label: field(row, 1), url: url)
+        }
     }
 
     public func setupPending(_ taskID: Int, provider: ChatProvider = .codex) throws -> Bool {
         try !rows("SELECT 1 FROM \(provider.table) WHERE task_id=? AND address IS NULL", [String(taskID)]) { _ in true }.isEmpty
     }
 
-    public func reserveChat(_ taskID: Int, provider: ChatProvider = .codex) throws -> UUID {
+    public func reserveChat(_ taskID: Int, provider: ChatProvider = .codex, label: String = "") throws -> UUID {
         try transaction {
             _ = try get(taskID)
-            guard try chatURL(taskID, provider: provider) == nil, try !setupPending(taskID, provider: provider) else {
+            guard try !setupPending(taskID, provider: provider) else {
                 throw DeskError("Chat setup already started. Finish the open composer or link your existing chat.")
             }
             let token = UUID()
-            try write("INSERT INTO \(provider.table)(task_id,reservation) VALUES(?,?)", [String(taskID),token.uuidString])
+            try write("INSERT INTO \(provider.table)(task_id,reservation,label) VALUES(?,?,?)", [String(taskID),token.uuidString,label])
             return token
         }
     }
@@ -438,30 +464,39 @@ extension TaskStore {
         else { try write(sql, [String(taskID)]) }
     }
 
-    public func bindChat(_ taskID: Int, address: ChatAddress, token: UUID? = nil) throws {
-        try bind(taskID, provider: .codex, url: address.url, id: address.threadID, token: token)
+    public func bindChat(_ taskID: Int, address: ChatAddress, token: UUID? = nil, label: String = "") throws {
+        try bind(taskID, provider: .codex, url: address.url, id: address.threadID, token: token, label: label)
     }
 
-    public func bindClaudeChat(_ taskID: Int, address: ClaudeChat, token: UUID? = nil) throws {
-        try bind(taskID, provider: .claude, url: address.url, id: address.sessionID, token: token)
+    public func bindClaudeChat(_ taskID: Int, address: ClaudeChat, token: UUID? = nil, label: String = "") throws {
+        try bind(taskID, provider: .claude, url: address.url, id: address.sessionID, token: token, label: label)
     }
 
-    private func bind(_ taskID: Int, provider: ChatProvider, url: URL, id: String, token: UUID?) throws {
+    private func bind(_ taskID: Int, provider: ChatProvider, url: URL, id: String, token: UUID?, label: String) throws {
         try transaction {
             _ = try get(taskID)
-            if let existing = try chatURL(taskID, provider: provider) {
-                guard existing == url else { throw DeskError("This task already has a different linked chat.") }
+            let table = provider.table
+            if let existing = try rows("SELECT task_id,address,reservation FROM \(table) WHERE thread_id=?", [id], {
+                (Int(sqlite3_column_int64($0, 0)), field($0, 1), field($0, 2))
+            }).first {
+                guard existing.0 == taskID, existing.1 == url.absoluteString else {
+                    throw DeskError("This chat is already linked to a different task or host.")
+                }
+                if let token, token.uuidString != existing.2 { throw DeskError("This setup belongs to another chat.") }
                 return
             }
             if let token {
-                try write("UPDATE \(provider.table) SET address=?,thread_id=? WHERE task_id=? AND reservation=? AND address IS NULL",
+                try write("UPDATE \(table) SET address=?,thread_id=? WHERE task_id=? AND reservation=? AND address IS NULL",
                           [url.absoluteString,id,String(taskID),token.uuidString])
                 guard sqlite3_changes(db) == 1 else { throw DeskError("This chat setup request is no longer current.") }
-            } else {
+            } else if try setupPending(taskID, provider: provider) {
                 try write("""
-                INSERT INTO \(provider.table)(task_id,reservation,address,thread_id) VALUES(?,'',?,?)
-                ON CONFLICT(task_id) DO UPDATE SET address=excluded.address,thread_id=excluded.thread_id
-                """, [String(taskID),url.absoluteString,id])
+                    UPDATE \(table) SET address=?,thread_id=?,label=COALESCE(NULLIF(?,''),label)
+                    WHERE task_id=? AND address IS NULL
+                    """, [url.absoluteString,id,label,String(taskID)])
+            } else {
+                try write("INSERT INTO \(table)(task_id,reservation,address,thread_id,label) VALUES(?,'',?,?,?)",
+                          [String(taskID),url.absoluteString,id,label])
             }
         }
     }
@@ -491,7 +526,9 @@ extension TaskStore {
     public func brainResults() throws -> [BrainResult] {
         try rows("""
         SELECT r.id,r.task_id,json_extract(t.body,'$.title'),c.address,r.note,r.notified,r.unread
-        FROM brain_results r JOIN tasks t ON t.id=r.task_id JOIN task_chats c ON c.task_id=r.task_id ORDER BY r.id DESC
+        FROM brain_results r JOIN tasks t ON t.id=r.task_id JOIN task_chats c ON c.id=(
+            SELECT id FROM task_chats WHERE task_id=r.task_id AND address IS NOT NULL ORDER BY id LIMIT 1
+        ) ORDER BY r.id DESC
         """) { q in
             BrainResult(id: Int(sqlite3_column_int64(q,0)), taskID: Int(sqlite3_column_int64(q,1)), title: field(q,2),
                         chat: try ChatAddress(field(q,3)), note: try decoder.decode(BrainNote.self, from: Data(field(q,4).utf8)),

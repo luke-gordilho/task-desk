@@ -10,7 +10,8 @@ taskctl create                     Queue an AI draft from stdin in the Inbox
 taskctl update ID VERSION          Queue proposed task changes from stdin
 taskctl agent-propose KEY ID VERSION  Queue a JSON patch (0 0 for a draft)
 taskctl claude-bind ID TOKEN       Bind the current Claude Code desktop session
-taskctl thread-get ID              Read the linked Codex address
+taskctl thread-get ID              Read the primary Codex address
+taskctl chats ID                   List all linked Codex and Claude Code chats
 taskctl thread-bind ID TOKEN       Bind the setup composer using CODEX_THREAD_ID
 taskctl brain-handoff ID EVENT_UUID  Read an authorized instruction from stdin and prepare a dispatch to the linked chat
 taskctl brain-dispatch ID EVENT_UUID  Queue the authorized instruction in the linked local chat\ntaskctl brain-result ID EVENT_UUID   From the linked chat, read {"work":"…","result":"…","next":"…"} from stdin
@@ -125,6 +126,12 @@ do {
     case ("get", 2):
         guard let id = Int(args[1]) else { throw DeskError("Expected a numeric ID.") }
         try output(store.get(id))
+    case ("chats", 2):
+        guard let id = Int(args[1]) else { throw DeskError("Expected a numeric task ID.") }
+        _ = try store.get(id)
+        var chats: [String: [LinkedChat]] = [:]
+        for provider in ChatProvider.allCases { chats[provider.rawValue] = try store.linkedChats(id, provider: provider) }
+        try output(chats)
     case ("thread-get", 2):
         guard let id = Int(args[1]), let chat = try store.chat(id) else { throw DeskError("Open the task in Task Desk and link its chat first.") }
         try output(chat)

@@ -238,6 +238,7 @@ struct WorkspaceView: View {
                 }
                 Button("Open in Claude Code") { desk.open(item, provider: .claude) }
                 Button("Open in Codex") { desk.open(item) }
+                ManageTaskChatsMenu(task: item)
                 Divider()
                 Button("Delete task…", role: .destructive) { desk.pendingDelete = item }
             }

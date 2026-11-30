@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import SQLite3
 @testable import TaskCore
 
 struct ChatTests {
@@ -22,7 +23,14 @@ struct ChatTests {
         try second.bindChat(task.id, address: address, token: retry)
         try second.bindChat(task.id, address: address, token: retry)
         #expect(throws: DeskError.self) { try second.bindChat(other.id, address: address) }
-        #expect(throws: DeskError.self) { try second.bindChat(task.id, address: ChatAddress(UUID().uuidString)) }
+        let followUp = try ChatAddress(UUID().uuidString)
+        let extra = try second.reserveChat(task.id, label: "Follow-up")
+        #expect(throws: DeskError.self) { try store.bindChat(task.id, address: followUp, token: reservation) }
+        try store.bindChat(task.id, address: followUp, token: extra)
+        try second.bindChat(task.id, address: followUp, token: extra)
+        let linked = try TaskStore(url: db).linkedChats(task.id, provider: .codex)
+        #expect(linked.map(\.url) == [address.url, followUp.url])
+        #expect(linked.last?.label == "Follow-up")
         task.title = "Renamed"
         let live = try store.save(task, actor: "Luke")
         #expect(try TaskStore(url: db).chat(task.id)?.url == address.url)
@@ -40,6 +48,7 @@ struct ChatTests {
         #expect(try store.recordResult(taskID: task.id, threadID: address.threadID, key: "a", note: note))
         #expect(try !second.recordResult(taskID: task.id, threadID: address.threadID, key: "a", note: note))
         #expect(try !second.recordResult(taskID: task.id, threadID: address.threadID, key: "b", note: note))
+        #expect(try store.brainResults().count == 1)
         let entry = try #require(store.brainResults().first)
         #expect(entry.title == "Renamed" && entry.chat == address && entry.unread)
         #expect(try store.claimResultNotification(entry.id))
@@ -88,7 +97,11 @@ struct ChatTests {
         let cloud = try ClaudeChat("https://claude.ai/code/session_TestFixture")
         #expect(try ClaudeChat("cse_TestFixture") == cloud)
         #expect(try ClaudeChat(cloud.url.absoluteString) == cloud)
-        #expect(throws: DeskError.self) { try store.bindClaudeChat(task.id, address: cloud) }
+        try store.bindClaudeChat(task.id, address: cloud, label: "Planning")
+        try otherClient.bindClaudeChat(task.id, address: cloud)
+        let linked = try otherClient.linkedChats(task.id, provider: .claude)
+        #expect(linked.map(\.url) == [chat.url, cloud.url])
+        #expect(linked.last?.label == "Planning")
         for bad in ["claude://code/new", "claude://code/continue?session=last", codex.url.absoluteString,
                     "https://unrelated.example/code/session_TestFixture"] {
             #expect(throws: DeskError.self) { try ClaudeChat(bad) }
@@ -100,6 +113,42 @@ struct ChatTests {
         try store.delete(task)
         #expect(try otherClient.chatURL(task.id, provider: .claude) == nil)
         #expect(try otherClient.inbox().isEmpty)
+    }
+
+    @Test func preservesLegacyChatsAndPendingSetup() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let db = dir.appendingPathComponent("legacy.sqlite3")
+        var draft = WorkItem()
+        draft.title = "Legacy fixture"
+        let task = try TaskStore(url: db).save(draft, actor: "Luke")
+        let chat = try ChatAddress(UUID().uuidString)
+        let reservation = UUID()
+        var handle: OpaquePointer?
+        try #require(sqlite3_open(db.path, &handle) == SQLITE_OK)
+        defer { sqlite3_close(handle) }
+        for table in ["task_chats", "claude_chats"] {
+            try #require(sqlite3_exec(handle, """
+                DROP TABLE \(table);
+                CREATE TABLE \(table)(task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+                    reservation TEXT NOT NULL, address TEXT UNIQUE, thread_id TEXT UNIQUE);
+                """, nil, nil, nil) == SQLITE_OK)
+        }
+        try #require(sqlite3_exec(handle, """
+            INSERT INTO task_chats VALUES(\(task.id),'','\(chat.url.absoluteString)','\(chat.threadID)');
+            INSERT INTO claude_chats VALUES(\(task.id),'\(reservation.uuidString)',NULL,NULL);
+            """, nil, nil, nil) == SQLITE_OK)
+        let upgraded = try TaskStore(url: db)
+        let another = try ChatAddress(UUID().uuidString)
+        try upgraded.bindChat(task.id, address: another)
+        #expect(try upgraded.chat(task.id) == chat)
+        #expect(try upgraded.setupPending(task.id, provider: .claude))
+        let claude = try ClaudeChat("local_" + UUID().uuidString)
+        try upgraded.bindClaudeChat(task.id, address: claude, token: reservation)
+        let reopened = try TaskStore(url: db)
+        #expect(try reopened.linkedChats(task.id, provider: .codex).map(\.url) == [chat.url, another.url])
+        #expect(try reopened.chatURL(task.id, provider: .claude) == claude.url)
     }
 
     @Test func pastedClaudeUUIDResolvesToPersistentDesktopLink() throws {

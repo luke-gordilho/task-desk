@@ -40,6 +40,7 @@ struct TaskDetail: View {
                 }
                 HStack {
                     TaskChatButtons(task: item)
+                    ManageTaskChatsMenu(task: item).fixedSize()
                     if let latest = desk.results.first(where: { $0.taskID == item.id && $0.unread }) {
                         Button("Open unread Brain update") { desk.openResult(latest) }
                     }

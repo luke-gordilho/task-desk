@@ -1,5 +1,11 @@
 import Foundation
 
+public struct LinkedChat: Identifiable, Encodable {
+    public let id: String
+    public let label: String
+    public let url: URL
+}
+
 public enum ChatProvider: String, CaseIterable {
     case codex = "Codex", claude = "Claude Code"
 
