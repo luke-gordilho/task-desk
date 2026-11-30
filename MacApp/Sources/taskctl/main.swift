@@ -13,6 +13,7 @@ taskctl claude-bind ID TOKEN       Bind the current Claude Code desktop session
 taskctl thread-get ID              Read the primary Codex address
 taskctl chats ID                   List all linked Codex and Claude Code chats
 taskctl thread-bind ID TOKEN       Bind the setup composer using CODEX_THREAD_ID
+taskctl brain-received ID REPLY_UUID  Acknowledge a reply in its originating chat
 taskctl brain-handoff ID EVENT_UUID  Read an authorized instruction from stdin and prepare a dispatch to the linked chat
 taskctl brain-dispatch ID EVENT_UUID  Queue the authorized instruction in the linked local chat\ntaskctl brain-result ID EVENT_UUID   From the linked chat, read {"work":"…","result":"…","next":"…"} from stdin
 taskctl sync-init EPOCH             Set missing source checkpoints once
@@ -164,17 +165,12 @@ do {
             try output(route)
         } else {
             guard chat.hostID == nil else { throw DeskError("Use the host-specific brain-handoff with the Codex chat tool on the connected host.") }
-            let paths = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init) + ["/opt/homebrew/bin","/usr/local/bin"]
-            guard let cli = paths.filter({ $0.hasPrefix("/") }).map({ URL(fileURLWithPath: $0).appendingPathComponent("codex") })
-                .first(where: { FileManager.default.isExecutableFile(atPath: $0.path) })
-            else { throw DeskError("The Codex CLI is unavailable on this Mac.") }
+            let cli = try BrainDelivery.codexCLI()
             if let previous = try store.beginDispatch(id, event: event, scope: instruction) {
                 try output(["threadId":chat.threadID, "state":previous])
                 break
             }
-            let process = Process()
-            process.executableURL = cli
-            process.arguments = ["queue", "--thread", chat.threadID, "--message", prompt, "--resume"]
+            let process = BrainDelivery.queueProcess(cli: cli, threadID: chat.threadID, prompt: prompt)
             process.standardOutput = FileHandle.standardError
             try process.run()
             process.waitUntilExit()
@@ -184,6 +180,10 @@ do {
             try store.markQueued(id, event: event)
             try output(["threadId":chat.threadID, "state":"queued"])
         }
+    case ("brain-received", 3):
+        guard let id = Int(args[1]), let event = UUID(uuidString: args[2]) else { throw DeskError(help) }
+        try store.acknowledgeReply(event.uuidString, taskID: id, threadID: boundThreadID())
+        try wakeDesk()
     case ("brain-result", 3):
         guard let id = Int(args[1]), let event = UUID(uuidString: args[2]) else { throw DeskError(help) }
         let data = FileHandle.standardInput.readDataToEndOfFile()
@@ -195,7 +195,7 @@ do {
         let inserted = try store.recordResult(taskID: id, threadID: boundThreadID(), key: event.uuidString,
                                               note: BrainNote(work: raw.work, result: raw.result, next: raw.next))
         try output(["inserted":inserted])
-        if inserted { try wakeDesk() }
+        try wakeDesk()
     case ("agent-propose", 4), ("create", 1), ("update", 3):
         let explicit = args[0] == "agent-propose"
         let tail = args[0] == "create" ? ["0","0"] : Array(args.suffix(2))

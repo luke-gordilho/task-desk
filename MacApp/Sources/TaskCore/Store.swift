@@ -36,6 +36,9 @@ public final class TaskStore {
         CREATE TABLE IF NOT EXISTS brain_results(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
             event_key TEXT NOT NULL, note TEXT NOT NULL, notified INTEGER NOT NULL DEFAULT 0, unread INTEGER NOT NULL DEFAULT 1,
             UNIQUE(task_id,event_key), UNIQUE(task_id,note));
+        CREATE TABLE IF NOT EXISTS brain_replies(event_key TEXT PRIMARY KEY, result_id INTEGER NOT NULL REFERENCES brain_results(id) ON DELETE CASCADE,
+            body TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'ready');
+        CREATE INDEX IF NOT EXISTS brain_replies_result ON brain_replies(result_id);
         CREATE INDEX IF NOT EXISTS changes_task ON changes(task_id,id);
         """)
         // Older installs already have an outcomes table. Check under a write lock
@@ -43,6 +46,15 @@ public final class TaskStore {
         try transaction {
             for provider in ChatProvider.allCases {
                 try prepareChatTable(provider)
+            }
+            let resultColumns = try rows("PRAGMA table_info(brain_results)", []) { field($0, 1) }
+            if !resultColumns.contains("address") {
+                try exec("""
+                    ALTER TABLE brain_results ADD COLUMN address TEXT;
+                    ALTER TABLE brain_results ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0;
+                    UPDATE brain_results SET address=(SELECT address FROM task_chats WHERE task_id=brain_results.task_id
+                        AND address IS NOT NULL ORDER BY id LIMIT 1);
+                    """)
             }
             let columns = try rows("PRAGMA table_info(outcomes)", [], { field($0, 1) })
             if !columns.contains("responsible_people") {
@@ -507,33 +519,80 @@ extension TaskStore {
             throw DeskError("A result needs a stable event key, work done, outcome and next step.")
         }
         return try transaction {
-            guard let linked = try chat(taskID), linked.threadID == threadID.lowercased() else {
+            guard let linked = try linkedChats(taskID, provider: .codex).first(where: { $0.id == threadID.lowercased() }) else {
                 throw DeskError("Report results from the task’s linked Codex chat.")
             }
             let sorted = JSONEncoder()
             sorted.outputFormatting = [.sortedKeys]
             let body = String(decoding: try sorted.encode(note), as: UTF8.self)
             let identity = [String(taskID),key]
+            try acknowledgeReply(key, taskID: taskID, threadID: threadID, answered: true)
             if let previous = try rows("SELECT note FROM brain_results WHERE task_id=? AND event_key=?", identity, { field($0, 0) }).first {
                 guard previous == body else { throw DeskError("That result key already identifies a different note.") }
                 return false
             }
-            try write("INSERT INTO brain_results(task_id,event_key,note) VALUES(?,?,?) ON CONFLICT(task_id,note) DO NOTHING", identity + [body])
+            try write("INSERT INTO brain_results(task_id,event_key,note,address) VALUES(?,?,?,?) ON CONFLICT(task_id,note) DO NOTHING", identity + [body,linked.url.absoluteString])
             return sqlite3_changes(db) == 1
         }
     }
 
     public func brainResults() throws -> [BrainResult] {
-        try rows("""
-        SELECT r.id,r.task_id,json_extract(t.body,'$.title'),c.address,r.note,r.notified,r.unread
-        FROM brain_results r JOIN tasks t ON t.id=r.task_id JOIN task_chats c ON c.id=(
-            SELECT id FROM task_chats WHERE task_id=r.task_id AND address IS NOT NULL ORDER BY id LIMIT 1
-        ) ORDER BY r.id DESC
+        let replies = try rows("SELECT event_key,result_id,body,state FROM brain_replies ORDER BY rowid", []) { row in
+            guard let id = UUID(uuidString: field(row,0)), let state = BrainReplyState(rawValue: field(row,3)) else {
+                throw DeskError("Could not read reply delivery status.")
+            }
+            return BrainReply(id: id, resultID: Int(sqlite3_column_int64(row,1)), body: field(row,2), state: state)
+        }
+        let byResult = Dictionary(grouping: replies, by: \.resultID)
+        return try rows("""
+        SELECT r.id,r.task_id,json_extract(t.body,'$.title'),r.address,r.note,r.notified,r.unread,r.ignored,b.body
+        FROM brain_results r JOIN tasks t ON t.id=r.task_id LEFT JOIN brain_replies b ON b.event_key=r.event_key
+        WHERE r.address IS NOT NULL ORDER BY r.id DESC
         """) { q in
             BrainResult(id: Int(sqlite3_column_int64(q,0)), taskID: Int(sqlite3_column_int64(q,1)), title: field(q,2),
                         chat: try ChatAddress(field(q,3)), note: try decoder.decode(BrainNote.self, from: Data(field(q,4).utf8)),
-                        notified: sqlite3_column_int(q,5) != 0, unread: sqlite3_column_int(q,6) != 0)
+                        notified: sqlite3_column_int(q,5) != 0, unread: sqlite3_column_int(q,6) != 0,
+                        ignored: sqlite3_column_int(q,7) != 0, replies: byResult[Int(sqlite3_column_int64(q,0))] ?? [],
+                        inReplyTo: sqlite3_column_type(q,8) == SQLITE_NULL ? nil : field(q,8))
         }
+    }
+
+    public func ignoreResult(_ id: Int, ignored: Bool) throws {
+        try write("UPDATE brain_results SET ignored=?,unread=0,notified=1 WHERE id=?", [ignored ? "1" : "0",String(id)])
+    }
+
+    public func saveReply(to resultID: Int, body: String) throws -> UUID {
+        let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw DeskError("Enter a reply to send.") }
+        return try transaction {
+            let key = UUID()
+            try write("""
+                INSERT INTO brain_replies(event_key,result_id,body)
+                SELECT ?,id,? FROM brain_results WHERE id=? AND ignored=0 AND address IS NOT NULL
+                """, [key.uuidString,text,String(resultID)])
+            guard sqlite3_changes(db) == 1 else { throw DeskError("This message is unavailable or ignored.") }
+            try markResultRead(resultID)
+            return key
+        }
+    }
+
+    func changeReply(_ id: UUID, from: BrainReplyState, to: BrainReplyState) throws -> Bool {
+        try write("UPDATE brain_replies SET state=? WHERE event_key=? AND state=?", [to.rawValue,id.uuidString,from.rawValue])
+        return sqlite3_changes(db) == 1
+    }
+
+    public func acknowledgeReply(_ key: String, taskID: Int, threadID: String, answered: Bool = false) throws {
+        let reply = try rows("""
+            SELECT r.task_id,r.address,b.state FROM brain_replies b JOIN brain_results r ON r.id=b.result_id WHERE b.event_key=?
+            """, [key]) { (Int(sqlite3_column_int64($0,0)), try ChatAddress(field($0,1)),field($0,2)) }.first
+        guard let reply else {
+            if answered { return } // Standalone Dot message.
+            throw DeskError("Unknown reply.")
+        }
+        guard taskID == reply.0, reply.1.threadID == threadID.lowercased(), reply.2 != "ready" else {
+            throw DeskError("Acknowledge the reply in the chat that received it.")
+        }
+        try write("UPDATE brain_replies SET state=? WHERE event_key=? AND state!='answered'", [answered ? "answered" : "received",key])
     }
 
     public func markResultRead(_ id: Int) throws { try write("UPDATE brain_results SET unread=0 WHERE id=?", [String(id)]) }

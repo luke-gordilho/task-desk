@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UserNotifications
 import TaskCore
 
 enum Queue: String, CaseIterable, Identifiable {
@@ -158,6 +159,7 @@ enum OutcomeScope: Equatable {
     @Published var pendingOutcomeDelete: Outcome?
     @Published var setupTask: ChatSetup?
     @Published var results: [BrainResult] = []
+    @Published private(set) var sendingReplies: Set<UUID> = []
     @Published var proposals: [Proposal] = []
     @Published var tasks: [WorkItem] = []
     @Published var error: String?
@@ -386,6 +388,42 @@ enum OutcomeScope: Equatable {
         } catch { try store.cancelSetup(task.id, provider: provider, token: token); throw error }
     }
 
+    func ignore(_ result: BrainResult, ignored: Bool) {
+        do {
+            try reviewStore().ignoreResult(result.id, ignored: ignored)
+            if ignored {
+                let center = UNUserNotificationCenter.current()
+                let ids = ["brain-result-\(result.id)"]
+                center.removePendingNotificationRequests(withIdentifiers: ids)
+                center.removeDeliveredNotifications(withIdentifiers: ids)
+            }
+            refresh()
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func reply(to result: BrainResult, body: String) -> Bool {
+        do {
+            let id = try reviewStore().saveReply(to: result.id, body: body)
+            sendReply(id, resultID: result.id)
+            return true
+        } catch { self.error = error.localizedDescription; return false }
+    }
+
+    func sendReply(_ id: UUID, resultID: Int) {
+        guard sendingReplies.insert(id).inserted else { return }
+        refresh()
+        let tool = helper, database = customDatabase
+        Task {
+            do {
+                try await Task.detached {
+                    try BrainDelivery.send(id, resultID: resultID, helper: tool, database: database)
+                }.value
+            } catch { self.error = error.localizedDescription }
+            sendingReplies.remove(id)
+            refresh()
+        }
+    }
+
     func openResult(_ result: BrainResult) {
         do {
             try launch(result.chat.url)
@@ -415,7 +453,7 @@ enum OutcomeScope: Equatable {
                         desk.refresh()
                         desk.detailID = nil
                         desk.queue = .results
-                        if let result = desk.results.first(where: { $0.id == id }) { desk.openResult(result) }
+                        if let result = desk.results.first(where: { $0.id == id && !$0.ignored }) { desk.openResult(result) }
                         return
                     }
                     guard url.host == "inbox" else { return }
