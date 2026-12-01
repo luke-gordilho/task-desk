@@ -47,6 +47,12 @@ public final class TaskStore {
             for provider in ChatProvider.allCases {
                 try prepareChatTable(provider)
             }
+            // Adopt GitHub at the latest completed source checkpoint on existing installations.
+            // Fresh installations set the requested initial window for every source in initializeSync.
+            try exec("""
+                INSERT OR IGNORE INTO sync_sources(source,through)
+                SELECT 'github', MAX(through) FROM sync_sources HAVING COUNT(*) > 0
+                """)
             let resultColumns = try rows("PRAGMA table_info(brain_results)", []) { field($0, 1) }
             if !resultColumns.contains("address") {
                 try exec("""
@@ -229,7 +235,7 @@ public final class TaskStore {
 }
 
 public enum SyncSource: String, CaseIterable {
-    case circleback, slack, teams, outlook, plaud
+    case circleback, slack, teams, outlook, plaud, github
 }
 public struct SyncWindow: Encodable {
     public let source: String
